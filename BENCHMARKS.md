@@ -23,30 +23,41 @@ All benchmarks run on the numpy (pure Python) backend. Install `hnswlib` for 50-
 
 ### Key observations
 
-**Recall is 100% across all tested sizes.** This is because 10,000 vectors across 271 partitions = ~37 vectors per partition. HNSW graphs of that size are effectively brute-force — the graph is dense enough that the algorithm visits every vector. This is expected behavior and will decrease at larger scale (see projections below).
+**Recall is 100% across all tested sizes.** This is because 10,000 vectors across 271 partitions = ~37 vectors per partition. HNSW graphs of that size are effectively brute-force — the graph is dense enough that the algorithm visits every vector. This held at 100K vectors with hnswlib too (see below); it will drop once partitions grow much larger.
 
-**Insert throughput degrades at 10K** because HNSW graph construction is O(N log N) and each insert requires traversing the growing graph in pure Python. With hnswlib (C++), expect 50,000-100,000 inserts/sec at this scale.
+**Insert throughput degrades at 10K** because HNSW graph construction is O(N log N) and each insert requires traversing the growing graph in pure Python. With hnswlib, we measured about 32,000 inserts/sec at this scale (see below).
 
-**Search latency scales linearly with vector count** in the numpy backend because distance computation dominates. With hnswlib, expect sub-5ms at 10K vectors.
+**Search latency scales linearly with vector count** in the numpy backend because distance computation dominates. With hnswlib, we measured about 8 ms at 10K vectors (see below).
 
 **Zero data loss on every failover test.** Backup replication works correctly — killing any node preserves all data through backup promotion.
 
-## Expected results with hnswlib backend
+## Measured results with hnswlib backend (December 2026)
 
-Based on published hnswlib benchmarks and the fact that VecGrid's overhead is only the scatter-gather coordination (not the index itself):
+Run with `benchmark_hnswlib.py` on a 2-vCPU, 7 GB cloud VM (Python 3.13, hnswlib 0.8.0). Same setup as above: 3 nodes in one process (InProcessTransport), 271 partitions, backup_count=1, cosine, M=16, ef_construction=200, ef_search=100, k=10, random normalized 128-dim vectors, ground truth by brute force. 200 queries per run (50 for the numpy row).
 
 ```
- Vectors   Dim   Est. Recall   Est. Avg ms   Est. QPS   Est. Ins/s
---------------------------------------------------------------------
-  10,000   128     1.000           1-3        300-500     50,000+
- 100,000   128     0.97-0.99       3-8        100-300     40,000+
- 500,000   128     0.95-0.98      10-30        30-100     30,000+
-1,000,000  128     0.93-0.97      20-60        15-50      20,000+
+ Backend   Vectors   Recall@10   Avg ms   P95 ms     QPS     Ins/s   Peak RSS   Data Loss
+------------------------------------------------------------------------------------------
+ numpy      10,000      1.000      43.6     51.4    23.0     2,068     120 MB           0
+ hnswlib    10,000      1.000       8.3     10.9   120.5    31,937   2,156 MB           0
+ hnswlib   100,000      1.000      31.9     37.8    31.3     4,944   2,509 MB           0
 ```
 
-These estimates assume ef_search=100 and M=16. Higher ef_search improves recall at the cost of latency.
+### What the numbers show
 
-## Recall vs partition count
+**Recall stays at 100% up to 100K** because each partition holds only about 370 vectors, and ef_search=100 visits most of them. The search is close to exhaustive within each partition, and scatter-gather merges the results. For comparison, a single unpartitioned hnswlib index with the same settings reached 73.8% recall at 10K and 32.5% at 100K on this data. Random vectors are the hardest case for HNSW; real embeddings score much higher on a single index.
+
+**The cost is latency.** Every query searches all 271 partitions from Python, so latency grows with the number of vectors: 8 ms at 10K, 32 ms at 100K.
+
+**Inserts slow down with size** (about 4,900/s at 100K), because each put also writes its backup synchronously.
+
+**Memory:** about 2.1 GB of the peak is fixed hnswlib overhead (roughly 4 MB per partition index, about 540 indexes across 3 nodes), present before any data is inserted. Use fewer partitions for small deployments.
+
+**Failover:** killing one node lost no data at either size.
+
+**Not measured yet:** 1M+ vectors, and nodes on separate machines (real network latency).
+
+## Recall vs partition count (estimates, not yet measured)
 
 Fewer partitions → more vectors per partition → larger HNSW graphs → potentially lower recall (but also fewer scatter-gather round-trips):
 
@@ -74,9 +85,9 @@ Every benchmark test kills one node and verifies:
 # Basic benchmark (1K, 5K, 10K)
 PYTHONPATH=. python3 benchmark.py
 
-# For larger scale (requires hnswlib):
+# Any size with hnswlib, plus a single-index baseline:
 # pip install hnswlib
-# Edit benchmark.py to add larger vector counts
+PYTHONPATH=. python3 benchmark_hnswlib.py 100000
 ```
 
 ## How to benchmark at 100K+ vectors

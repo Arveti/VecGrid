@@ -36,7 +36,7 @@ from .discovery import (
 )
 from .admin import AdminAPI
 
-__version__ = "0.1.2"
+__version__ = "0.1.5"
 
 
 class VecGrid:

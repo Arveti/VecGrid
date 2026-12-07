@@ -376,9 +376,23 @@ def test_rebuild_idempotent_double_trigger():
         for vid in vids:
             grid.put(vid, vector)
 
-        # Trigger twice in quick succession
-        r1 = grid.admin.rebuild_partition_hnsw(pid)
-        r2 = grid.admin.rebuild_partition_hnsw(pid)
+        # Hold the first rebuild inside index creation, so the second trigger
+        # deterministically finds it still running (no timing race).
+        import threading
+        from unittest import mock
+        import vecgrid.node as node_mod
+
+        release = threading.Event()
+        real_create_index = node_mod.create_index
+
+        def held_create_index(*args, **kwargs):
+            release.wait(timeout=5)
+            return real_create_index(*args, **kwargs)
+
+        with mock.patch.object(node_mod, "create_index", held_create_index):
+            r1 = grid.admin.rebuild_partition_hnsw(pid)
+            r2 = grid.admin.rebuild_partition_hnsw(pid)
+            release.set()
         assert r1 is True   # First always succeeds
         assert r2 is False  # Second rejected: already rebuilding
 

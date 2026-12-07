@@ -167,7 +167,7 @@ class HNSWLibIndex(HNSWIndex):
     """
 
     def __init__(self, dim: int, config: Optional[HNSWConfig] = None,
-                 max_elements: int = 50000):
+                 max_elements: int = 1024):
         hnswlib = _try_import_hnswlib()
         if hnswlib is None:
             raise ImportError("hnswlib not installed. pip install hnswlib")
@@ -734,7 +734,7 @@ _HNSWLIB_AVAILABLE = _try_import_hnswlib() is not None
 
 def create_index(dim: int, config: Optional[HNSWConfig] = None,
                  backend: str = "auto",
-                 max_elements: int = 50000) -> HNSWIndex:
+                 max_elements: int = 1024) -> HNSWIndex:
     """
     Create an HNSW index with the best available backend.
 

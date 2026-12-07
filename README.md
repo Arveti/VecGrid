@@ -8,7 +8,7 @@ Like Hazelcast/Infinispan, but for vector search. Embeds directly in your applic
 
 ---
 
-## The Gap Nobody Filled
+## Embedded and Distributed, in Python
 
 Every vector database today falls into one of two buckets:
 
@@ -16,9 +16,9 @@ Every vector database today falls into one of two buckets:
 
 **Distributed, client-server** — Qdrant, Milvus, Weaviate, Pinecone. They scale horizontally and handle persistence. But they run as separate infrastructure. Every query pays a network round-trip. You now have another cluster to deploy, monitor, and operate.
 
-**VecGrid is the third option that didn't exist:** embedded AND distributed. Each application instance embeds a VecGrid node in its own process. Nodes discover each other, partition data via consistent hashing, replicate for fault tolerance, and coordinate scatter-gather searches — all with in-process memory access for the data that lives locally.
+**VecGrid brings a third option to Python, open source:** embedded AND distributed. Each application instance embeds a VecGrid node in its own process. Nodes discover each other, partition data via consistent hashing, replicate for fault tolerance, and coordinate scatter-gather searches — all with in-process memory access for the data that lives locally.
 
-This is the same architectural pattern that Hazelcast and Infinispan proved for key-value data. VecGrid applies it to vector search.
+This is the architectural pattern that Hazelcast and Infinispan proved for key-value data. Hazelcast Enterprise has since added vector collections (beta, licensed; members run on the JVM, and Python connects only as a client). VecGrid applies the embedded pattern to vector search in Python, open source.
 
 ---
 
@@ -183,7 +183,9 @@ If you need higher recall, you have two levers:
 
 **Not a managed service.** You run it yourself. There's no dashboard, no hosted offering, no SLA.
 
-**Not battle-tested at scale.** This is alpha software. It's been tested with up to 10K vectors per node in automated tests and demos. Production workloads with millions of vectors need real benchmarking that hasn't happened yet.
+**Not battle-tested at scale.** This is alpha software. It has been benchmarked up to 100K vectors on a 3-node in-process cluster (see [BENCHMARKS.md](BENCHMARKS.md)). Workloads with millions of vectors, and clusters spread across real networks, haven't been benchmarked yet.
+
+**Fixed memory per partition with hnswlib.** Each partition gets its own hnswlib index, and hnswlib reserves about 4 MB per index before any data goes in. With the default 271 partitions and one backup, each node holds roughly 180 indexes, so expect about 0.7 GB per node at startup. For small deployments, use fewer partitions (`num_partitions=`) or the numpy backend.
 
 **No multi-tenancy.** All nodes in a cluster share the same index. If you need isolated indexes per tenant, you'd need separate clusters.
 
@@ -272,12 +274,12 @@ When nodes communicate across VPNs (Tailscale, WireGuard), overlay networks, or 
 # Machine A (Tailscale IP: 100.83.53.112)
 grid = VecGrid("node-1", dim=384, transport="tcp", port=5701,
                discovery="seed", seeds=[],
-               advertise_host="100.8.53.112")
+               advertise_host="100.83.53.112")
 
-# Machine B (Tailscale IP: 100.8.53.112)
+# Machine B (Tailscale IP: 100.64.0.5)
 grid = VecGrid("node-2", dim=384, transport="tcp", port=5701,
-               discovery="seed", seeds=["100.8.53.112:5701"],
-               advertise_host="100.4.0.5")
+               discovery="seed", seeds=["100.83.53.112:5701"],
+               advertise_host="100.64.0.5")
 ```
 
 ```python
@@ -348,7 +350,7 @@ grid.start()  # Snapshot + WAL replay → all data restored
 
 VecGrid auto-detects the best available HNSW implementation:
 
-**hnswlib (C++)** — 50-100x faster. Install with `pip install hnswlib`. This is the production backend. Uses SIMD-accelerated distance computation and optimized graph traversal written in C++.
+**hnswlib (C++)** — in our benchmark, about 15x faster inserts and 5x faster search than numpy at 10K vectors, at the cost of more memory (see [BENCHMARKS.md](BENCHMARKS.md)). Install with `pip install hnswlib`. This is the production backend. Uses SIMD-accelerated distance computation and optimized graph traversal written in C++.
 
 **numpy (Python)** — always available. Zero extra dependencies. Uses vectorized batch distance computation via OpenBLAS. Suitable for development, testing, and small datasets (<10K vectors).
 
@@ -356,7 +358,7 @@ VecGrid auto-detects the best available HNSW implementation:
 # Development / testing (works out of the box)
 pip install vecgrid
 
-# Production (50-100x faster search)
+# Production (faster inserts and search; see BENCHMARKS.md)
 pip install vecgrid[fast]
 # or: pip install vecgrid hnswlib
 ```
@@ -446,18 +448,22 @@ vecgrid/
 │   ├── hash_ring.py         # Consistent hash ring (partition → node mapping)
 │   ├── node.py              # EmbeddedNode (cluster, replication, routing)
 │   ├── persistence.py       # WAL + snapshot engine
+│   ├── admin.py             # Admin API (partition export, HNSW rebuild)
 │   ├── transport.py         # InProcess + TCP transport layers
 │   └── discovery.py         # Multicast, seed node, heartbeat detector
 ├── tests/
 │   ├── conftest.py          # Pytest fixtures (transport reset, tmp_dir)
-│   ├── test_vecgrid.py      # 19 automated tests
-│   ├── test_demo_qa.py      # Semantic QA integration test
-│   ├── test_terminal1.py  # Multi-process TCP test (terminal 1)
-│   └── test_terminal2.py  # Multi-process TCP test (terminal 2)
-├── benchmark.py             # Performance benchmark suite
+│   ├── test_vecgrid.py      # 29 automated tests
+│   ├── test_admin.py        # 12 admin API tests
+│   └── test_demo_qa.py      # Semantic QA integration test
+├── examples/
+│   ├── two_node_terminal_1.py  # Multi-process TCP test (terminal 1)
+│   └── two_node_terminal_2.py  # Multi-process TCP test (terminal 2)
+├── benchmark.py             # Performance benchmark suite (numpy or hnswlib)
+├── benchmark_hnswlib.py     # Measured benchmark at any size, with a single-index baseline
 ├── demo.py                  # 6 interactive demos
 ├── BENCHMARKS.md            # Performance numbers and analysis
-├── TESTING.md               # 11 step-by-step manual tests
+├── TESTING.md               # 13 step-by-step manual tests
 ├── pyproject.toml           # pip install ready (with [fast] extra for hnswlib)
 ├── LICENSE                  # GPL-3.0-or-later
 └── README.md
@@ -481,6 +487,7 @@ Run benchmarks and demos:
 
 ```bash
 python benchmark.py   # Performance benchmark (1K–10K vectors)
+python benchmark_hnswlib.py 100000   # Measured hnswlib benchmark at any size
 python demo.py         # 6 interactive feature demos
 ```
 
