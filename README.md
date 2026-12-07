@@ -129,27 +129,6 @@ VecGrid splits vectors across N partitions (default 271) based on consistent has
 
 **Search is embarrassingly parallel.** Each partition can be searched independently, which is what makes scatter-gather work.
 
-### Impact on Query Results: Recall
-
-The key question is: **does partitioning hurt recall?**
-
-The answer depends on partition size.
-
-**Why it can hurt:** In a single HNSW graph with 1M vectors, the algorithm can traverse long-range edges to reach any vector in the dataset. In a partitioned setup, the algorithm can only find vectors within each partition's graph. If the true nearest neighbor happens to be in a partition where the search algorithm got "stuck" in a local minimum (didn't find it because the small graph had poor connectivity), it's missed.
-
-**Why it usually doesn't matter much:** HNSW recall depends heavily on graph connectivity, which depends on the `M` parameter (max connections per node) and `ef_search` (beam width). For a graph with 3,700 vectors and M=16, there are ~59,000 edges connecting them — that's a very dense graph. The search algorithm rarely gets stuck. Our benchmark shows:
-
-| Vectors per partition | Recall@10 | Why |
-|---|---|---|
-| ~18 (5K vectors / 271 partitions) | 100% | Tiny graphs → effectively brute force within each partition |
-| ~370 (100K / 271) | 97-99% | Small graphs are extremely well-connected |
-| ~3,700 (1M / 271) | 95-98% | Standard HNSW behavior within each partition |
-| ~37,000 (10M / 271) | 93-97% | Depends on ef_search tuning |
-
-**The counterintuitive result:** partitioning can actually *improve* recall for small-to-medium datasets because each partition's graph is denser relative to its size. With only 3,700 vectors and M=16, the graph is nearly fully connected. You're essentially doing a very efficient near-brute-force search within each shard, then merging.
-
-**Where it genuinely hurts:** At very large scale (100K+ vectors per partition), each partition's HNSW graph behaves like a regular large HNSW index. Recall tracks what you'd get from a single HNSW with ef_search tuning. The partitioning itself doesn't add recall loss — but you're not getting cross-partition graph edges that a single index would have. The scatter-gather merge compensates: since every partition returns its local top-k, the merge step recovers global top-k as long as each partition's local search found the right local candidates.
-
 ### The Critical Difference From Naive Sharding
 
 VecGrid's approach is NOT the same as naively splitting vectors into random shards and searching each shard. The key differences:
@@ -295,7 +274,7 @@ grid = VecGrid("node-1", dim=384, transport="tcp", port=5701,
                discovery="seed", seeds=[],
                advertise_host="100.8.53.112")
 
-# Machine B (Tailscale IP: 100.64.0.5)
+# Machine B (Tailscale IP: 100.8.53.112)
 grid = VecGrid("node-2", dim=384, transport="tcp", port=5701,
                discovery="seed", seeds=["100.8.53.112:5701"],
                advertise_host="100.4.0.5")
